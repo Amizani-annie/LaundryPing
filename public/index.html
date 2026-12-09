@@ -1,10 +1,152 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LaundryPing</title><link rel="stylesheet" href="styles.css"></head><body>
-<header><a class="brand">✦ LaundryPing</a><span>Your laundry, under control.</span></header><main>
-<section class="hero"><div><small>RESIDENTIAL COLLEGE LAUNDRY</small><h1>Good laundry day<br><em>starts here.</em></h1><p>Check machine availability, register your laundry and give someone a friendly ping.</p></div><div class="washer-art">◉</div></section>
-<section class="stats"><article><small>TOTAL MACHINES</small><b id="total">8</b><span>4 washers · 4 dryers</span></article><article><small>AVAILABLE</small><b id="available">8</b><span>Ready for laundry</span></article><article><small>IN USE</small><b id="occupied">0</b><span>Currently occupied</span></article></section>
-<h2>Machine availability</h2><div class="boards"><section class="panel"><h3>◉ Washers</h3><div id="washers" class="grid"></div></section><section class="panel"><h3>◌ Dryers</h3><div id="dryers" class="grid"></div></section></div>
-<h2>Manage your laundry</h2><div class="actions">
-<form id="register" class="panel"><h3>＋ Register a machine</h3><p>Tell others which machine you're using.</p><label>Your name<input name="name" placeholder="e.g. Sarah" maxlength="40" required></label><label>Machine type<select name="type"><option>Washer</option><option>Dryer</option></select></label><label>Machine number<select name="number"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><button>Register laundry</button></form>
-<form id="ping" class="panel"><h3>↗ Send a friendly ping</h3><p>Remind someone to collect their laundry.</p><label>Machine type<select name="type"><option>Washer</option><option>Dryer</option></select></label><label>Machine number<select name="number"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><button type="submit" class="secondary">Send ping</button><small class="hint">Demo only: displays a reminder on this screen.</small></form>
-<form id="collect" class="panel"><h3>✓ Mark as collected</h3><p>Free up the machine when laundry is done.</p><label>Machine type<select name="type"><option>Washer</option><option>Dryer</option></select></label><label>Machine number<select name="number"><option>1</option><option>2</option><option>3</option><option>4</option></select></label><button type="submit" class="secondary">Mark collected</button></form></div>
-<div id="message" role="status"></div><footer>Made with care for a smoother laundry day ✦</footer></main><script src="app.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Check laundry machine availability and manage your laundry at the residential college.">
+  <title>LaundryPing - Residential College Laundry</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="#" aria-label="LaundryPing home">&#10022; LaundryPing</a>
+    <span>Your laundry, under control.</span>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="welcome-heading">
+      <div>
+        <small>RESIDENTIAL COLLEGE LAUNDRY</small>
+        <h1 id="welcome-heading">Good laundry day<br><em>starts here.</em></h1>
+        <p>Check machine availability, register your laundry and give someone a friendly ping.</p>
+      </div>
+      <div class="washer-art" aria-hidden="true">&#9673;</div>
+    </section>
+
+    <section class="stats" aria-label="Laundry machine statistics">
+      <article>
+        <small>TOTAL MACHINES</small>
+        <b id="total">8</b>
+        <span>4 washers · 4 dryers</span>
+      </article>
+      <article>
+        <small>AVAILABLE</small>
+        <b id="available">8</b>
+        <span>Ready for laundry</span>
+      </article>
+      <article>
+        <small>IN USE</small>
+        <b id="occupied">0</b>
+        <span>Currently occupied</span>
+      </article>
+    </section>
+
+    <section aria-labelledby="availability-heading">
+      <h2 id="availability-heading">Machine availability</h2>
+      <div class="boards">
+        <section class="panel" aria-labelledby="washers-heading">
+          <h3 id="washers-heading">&#9673; Washers</h3>
+          <div id="washers" class="grid"></div>
+        </section>
+        <section class="panel" aria-labelledby="dryers-heading">
+          <h3 id="dryers-heading">&#9676; Dryers</h3>
+          <div id="dryers" class="grid"></div>
+        </section>
+      </div>
+    </section>
+
+    <section aria-labelledby="manage-heading">
+      <h2 id="manage-heading">Manage your laundry</h2>
+      <div class="actions">
+        <form id="register" class="panel">
+          <h3>&#43; Register a machine</h3>
+          <p>Tell others which machine you're using.</p>
+
+          <label for="register-name">
+            Your name
+            <input id="register-name" name="name" type="text" placeholder="e.g. Sarah" maxlength="40" required>
+          </label>
+
+          <label for="register-type">
+            Machine type
+            <select id="register-type" name="type">
+              <option value="Washer">Washer</option>
+              <option value="Dryer">Dryer</option>
+            </select>
+          </label>
+
+          <label for="register-number">
+            Machine number
+            <select id="register-number" name="number">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+
+          <button type="submit">Register laundry</button>
+        </form>
+
+        <form id="ping" class="panel">
+          <h3>&#8599; Ping another student</h3>
+          <p>Remind someone to collect their laundry.</p>
+
+          <label for="ping-type">
+            Machine type
+            <select id="ping-type" name="type">
+              <option value="Washer">Washer</option>
+              <option value="Dryer">Dryer</option>
+            </select>
+          </label>
+
+          <label for="ping-number">
+            Machine number
+            <select id="ping-number" name="number">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+
+          <button type="submit" class="secondary">Send ping</button>
+        </form>
+
+        <form id="collect" class="panel">
+          <h3>&#10003; Collect laundry</h3>
+          <p>Free up the machine when laundry is done.</p>
+
+          <label for="collect-type">
+            Machine type
+            <select id="collect-type" name="type">
+              <option value="Washer">Washer</option>
+              <option value="Dryer">Dryer</option>
+            </select>
+          </label>
+
+          <label for="collect-number">
+            Machine number
+            <select id="collect-number" name="number">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </label>
+
+          <button type="submit" class="secondary">Mark collected</button>
+        </form>
+      </div>
+    </section>
+
+    <div id="message" role="status" aria-live="polite"></div>
+
+    <footer>
+      Made with care for a smoother laundry day &#10022;
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
