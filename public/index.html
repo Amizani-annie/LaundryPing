@@ -153,6 +153,62 @@
         </form>
       </div>
     </section>
+    
+    <!-- AI FAQ ASSISTANT -->
+    <section class="ai-assistant" aria-labelledby="ai-heading">
+      <div class="ai-header">
+        <div>
+          <small>NEED A LITTLE HELP?</small>
+          <h2 id="ai-heading">LaundryPing AI Assistant</h2>
+          <p>Select a question below and let our AI assistant help you.</p>
+        </div>
+        <span class="ai-icon" aria-hidden="true">&#10024;</span>
+      </div>
+
+      <div class="ai-questions">
+        <h3>Registration and accounts</h3>
+
+        <button type="button" class="ai-question" data-ai-question="How do I register my laundry?">
+          How do I register my laundry?
+        </button>
+
+        <button type="button" class="ai-question" data-ai-question="What happens if I close my browser?">
+          What happens if I close my browser?
+        </button>
+
+        <h3>Pinging and notifications</h3>
+
+        <button type="button" class="ai-question" data-ai-question="How do I ping another student?">
+          How do I ping another student?
+        </button>
+
+        <button type="button" class="ai-question" data-ai-question="How will I know if someone pings me?">
+          How will I know if someone pings me?
+        </button>
+
+        <h3>Collecting laundry</h3>
+
+        <button type="button" class="ai-question" data-ai-question="How do I collect my laundry?">
+          How do I collect my laundry?
+        </button>
+
+        <button type="button" class="ai-question" data-ai-question="Why can't I collect someone else's laundry?">
+          Why can't I collect someone else's laundry?
+        </button>
+
+        <button type="button" class="ai-question" data-ai-question="What should I do if my machine is already occupied?">
+          What if my machine is already occupied?
+        </button>
+      </div>
+
+      <div class="ai-answer" id="ai-answer" aria-live="polite" aria-atomic="true">
+        <div class="ai-answer-placeholder">
+          <span>&#10024;</span>
+          <p>Your AI-generated answer will appear here.</p>
+        </div>
+      </div>
+    </section>
+    <!-- END AI FAQ ASSISTANT -->
 
     <div id="message" role="status" aria-live="polite"></div>
 
