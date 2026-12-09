@@ -1,7 +1,17 @@
-FROM eclipse-temurin:17-jdk
+
+FROM maven:3.9-eclipse-temurin-25
+
 WORKDIR /app
+
+COPY pom.xml .
+RUN mvn dependency:go-offline
+
 COPY src ./src
 COPY public ./public
-RUN javac --add-modules jdk.httpserver -d out src/Main.java
+
+RUN mkdir -p data
+RUN mvn clean compile
+
 EXPOSE 10000
-CMD ["sh", "-c", "java --add-modules jdk.httpserver -cp out Main"]
+
+CMD ["sh", "-c", "mvn -q exec:java -Dexec.mainClass=Main"]
