@@ -540,114 +540,173 @@ public class Main {
         return new Dryer("", 0).getTypicalCycleMinutes();
     }
 
-    private static void register(HttpExchange exchange) throws IOException {
-        int oldMachineCount = machineCount;
-        int oldStudentCount = studentCount;
-        boolean changed = false;
-        Student existingStudent = null;
-        String oldToken = null;
-        try {
-            FormData form = readForm(exchange);
-            String name = form.get("name").trim();
-            String type = form.get("type");
-            int number = parseNumber(form.get("number"));
-            if (name.isEmpty() || name.length() > 40) {
-                throw new InvalidMachineException("Enter a name of up to 40 characters.");
-            }
-            validateMachine(type, number);
-            if (findMachine(type, number) != null) {
-                throw new MachineOccupiedException("That machine is already occupied.");
-            }
-            if (machineCount == machines.length) {
-                throw new DataStorageException("Machine storage is full.");
-            }
+    
+private static void register(HttpExchange exchange) throws IOException {
+    int oldMachineCount = machineCount;
+    int oldStudentCount = studentCount;
+    boolean changed = false;
+    Student existingStudent = null;
+    String oldToken = null;
 
-            existingStudent = findStudentByName(name);
-            if (existingStudent == null) {
-                existingStudent = addStudent(name, newSessionToken());
-            } else {
+    try {
+        FormData form = readForm(exchange);
+
+        String name = form.get("name").trim();
+        String type = form.get("type");
+        int number = parseNumber(form.get("number"));
+
+        if (name.isEmpty() || name.length() > 40) {
+            throw new InvalidMachineException(
+                    "Enter a name of up to 40 characters.");
+        }
+
+        validateMachine(type, number);
+
+        existingStudent = findStudentByName(name);
+        Laundry selectedMachine = findMachine(type, number);
+
+        // Recover the session if this machine already belongs to this student.
+        if (selectedMachine != null) {
+            if (selectedMachine.getOwnerName().equalsIgnoreCase(name)
+                    && existingStudent != null) {
+
                 oldToken = existingStudent.sessionToken;
                 existingStudent.sessionToken = newSessionToken();
-            }
-            machines[machineCount++] = createLaundry(type, name, number);
-            changed = true;
-            saveData();
 
-            exchange.getResponseHeaders().add("Set-Cookie",
-                    SESSION_COOKIE + "=" + existingStudent.sessionToken
-                            + "; Path=/; HttpOnly; SameSite=Lax");
-            sendJson(exchange, 200, "{\"message\":\"Laundry registered successfully!\"}");
-        } catch (InvalidMachineException e) {
-            sendJson(exchange, 400, jsonMessage(e.getMessage()));
-        } catch (MachineOccupiedException e) {
-            sendJson(exchange, 409, jsonMessage(e.getMessage()));
-        } catch (DataStorageException e) {
-            if (changed) {
-                machineCount = oldMachineCount;
-                machines[machineCount] = null;
-                if (oldStudentCount < studentCount) {
-                    students[oldStudentCount] = null;
-                    studentCount = oldStudentCount;
-                } else if (existingStudent != null) {
-                    existingStudent.sessionToken = oldToken;
-                }
-                restoreFilesAfterFailure(e);
+                changed = true;
+                saveData();
+
+                exchange.getResponseHeaders().add("Set-Cookie",
+                        SESSION_COOKIE + "=" + existingStudent.sessionToken
+                                + "; Path=/; HttpOnly; SameSite=Lax");
+
+                sendJson(exchange, 200,
+                        "{\"message\":\"Session restored successfully! "
+                                + "You can now collect your laundry.\"}");
+                return;
             }
-            e.printStackTrace();
-            sendJson(exchange, 500, jsonMessage(e.getMessage()));
+
+            throw new MachineOccupiedException(
+                    "That machine is already occupied.");
         }
-    }
 
-    private static void ping(HttpExchange exchange) throws IOException {
-        Student sender = getRequestStudent(exchange);
-        if (sender == null) {
-            sendJson(exchange, 401, "{\"message\":\"Register your laundry first.\"}");
+        if (machineCount == machines.length) {
+            throw new DataStorageException("Machine storage is full.");
+        }
+
+        if (existingStudent == null) {
+            existingStudent = addStudent(name, newSessionToken());
+        } else {
+            oldToken = existingStudent.sessionToken;
+            existingStudent.sessionToken = newSessionToken();
+        }
+
+        machines[machineCount++] = createLaundry(type, name, number);
+        changed = true;
+        saveData();
+
+        exchange.getResponseHeaders().add("Set-Cookie",
+                SESSION_COOKIE + "=" + existingStudent.sessionToken
+                        + "; Path=/; HttpOnly; SameSite=Lax");
+
+        sendJson(exchange, 200,
+                "{\"message\":\"Laundry registered successfully!\"}");
+
+    } catch (InvalidMachineException e) {
+        sendJson(exchange, 400, jsonMessage(e.getMessage()));
+
+    } catch (MachineOccupiedException e) {
+        sendJson(exchange, 409, jsonMessage(e.getMessage()));
+
+    } catch (DataStorageException e) {
+        if (changed) {
+            machineCount = oldMachineCount;
+
+            if (oldMachineCount < machines.length) {
+                machines[oldMachineCount] = null;
+            }
+
+            if (oldStudentCount < studentCount) {
+                students[oldStudentCount] = null;
+                studentCount = oldStudentCount;
+            } else if (existingStudent != null) {
+                existingStudent.sessionToken = oldToken;
+            }
+
+            restoreFilesAfterFailure(e);
+        }
+
+        e.printStackTrace();
+        sendJson(exchange, 500, jsonMessage(e.getMessage()));
+    }
+}
+
+
+    
+private static void ping(HttpExchange exchange) throws IOException {
+    int oldNotificationCount = notificationCount;
+    long oldNextId = nextNotificationId;
+    boolean changed = false;
+
+    try {
+        FormData form = readForm(exchange);
+
+        String senderName = form.get("name").trim();
+        String type = form.get("type");
+        int number = parseNumber(form.get("number"));
+
+        if (senderName.isEmpty() || senderName.length() > 40) {
+            throw new InvalidMachineException(
+                    "Enter your name (maximum 40 characters).");
+        }
+
+        validateMachine(type, number);
+
+        Laundry laundry = findMachine(type, number);
+
+        if (laundry == null) {
+            sendJson(exchange, 404,
+                    "{\"message\":\"This machine is available. Nobody to ping!\"}");
             return;
         }
 
-        int oldNotificationCount = notificationCount;
-        long oldNextId = nextNotificationId;
-        boolean changed = false;
-        try {
-            FormData form = readForm(exchange);
-            String type = form.get("type");
-            int number = parseNumber(form.get("number"));
-            validateMachine(type, number);
-            Laundry laundry = findMachine(type, number);
-            if (laundry == null) {
-                sendJson(exchange, 404,
-                        "{\"message\":\"This machine is available. Nobody to ping!\"}");
-                return;
-            }
-            if (sender.name.equalsIgnoreCase(laundry.getOwnerName())) {
-                sendJson(exchange, 400,
-                        "{\"message\":\"You cannot ping your own laundry.\"}");
-                return;
-            }
-            if (notificationCount == notifications.length) {
-                throw new DataStorageException("Notification storage is full.");
-            }
-
-            notifications[notificationCount++] = new LaundryNotification(
-                    nextNotificationId++, sender.name, laundry.getOwnerName(),
-                    type, number, System.currentTimeMillis(), false);
-            changed = true;
-            saveData();
-            sendJson(exchange, 200, "{\"message\":\"Ping sent to "
-                    + jsonEscape(laundry.getOwnerName()) + "!\"}");
-        } catch (InvalidMachineException e) {
-            sendJson(exchange, 400, jsonMessage(e.getMessage()));
-        } catch (DataStorageException e) {
-            if (changed) {
-                notifications[oldNotificationCount] = null;
-                notificationCount = oldNotificationCount;
-                nextNotificationId = oldNextId;
-                restoreFilesAfterFailure(e);
-            }
-            e.printStackTrace();
-            sendJson(exchange, 500, jsonMessage(e.getMessage()));
+        if (senderName.equalsIgnoreCase(laundry.getOwnerName())) {
+            sendJson(exchange, 400,
+                    "{\"message\":\"You cannot ping your own laundry.\"}");
+            return;
         }
+
+        if (notificationCount == notifications.length) {
+            throw new DataStorageException("Notification storage is full.");
+        }
+
+        notifications[notificationCount++] = new LaundryNotification(
+                nextNotificationId++, senderName, laundry.getOwnerName(),
+                type, number, System.currentTimeMillis(), false);
+
+        changed = true;
+        saveData();
+
+        sendJson(exchange, 200,
+                "{\"message\":\"Ping sent to "
+                        + jsonEscape(laundry.getOwnerName()) + "!\"}");
+
+    } catch (InvalidMachineException e) {
+        sendJson(exchange, 400, jsonMessage(e.getMessage()));
+
+    } catch (DataStorageException e) {
+        if (changed) {
+            notifications[oldNotificationCount] = null;
+            notificationCount = oldNotificationCount;
+            nextNotificationId = oldNextId;
+            restoreFilesAfterFailure(e);
+        }
+
+        e.printStackTrace();
+        sendJson(exchange, 500, jsonMessage(e.getMessage()));
     }
+}
+
 
     private static void collect(HttpExchange exchange) throws IOException {
         Student requester = getRequestStudent(exchange);

@@ -53,7 +53,17 @@ function validateForm(formId, form) {
       return 'Your name must be 40 characters or fewer.';
     }
   }
+  if (formId === 'ping') {
+  const name = form.elements.namedItem('name').value.trim();
 
+  if (!name) {
+    return 'Please enter your name before sending a ping.';
+  }
+
+  if (name.length > 40) {
+    return 'Your name must be 40 characters or fewer.';
+  }
+}
   const type = form.elements.namedItem('type').value;
   const number = Number(form.elements.namedItem('number').value);
   if (type !== 'Washer' && type !== 'Dryer') {
@@ -185,11 +195,14 @@ async function refresh() {
 
 function createFormPayload(formId, form) {
   const payload = new URLSearchParams();
-  if (formId === 'register') {
+
+  if (formId === 'register' || formId === 'ping') {
     payload.append('name', form.elements.namedItem('name').value.trim());
   }
+
   payload.append('type', form.elements.namedItem('type').value);
   payload.append('number', form.elements.namedItem('number').value);
+
   return payload;
 }
 

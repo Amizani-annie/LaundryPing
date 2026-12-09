@@ -88,30 +88,44 @@
           <button type="submit">Register laundry</button>
         </form>
 
-        <form id="ping" class="panel">
-          <h3>&#8599; Ping another student</h3>
-          <p>Remind someone to collect their laundry.</p>
+        
+<form id="ping" class="panel">
+  <h3>&#8599; Ping another student</h3>
+  <p>Remind someone to collect their laundry.</p>
 
-          <label for="ping-type">
-            Machine type
-            <select id="ping-type" name="type">
-              <option value="Washer">Washer</option>
-              <option value="Dryer">Dryer</option>
-            </select>
-          </label>
+  <label for="ping-name">
+    Your name
+    <input
+      type="text"
+      id="ping-name"
+      name="name"
+      maxlength="40"
+      placeholder="Enter your name"
+      required
+    >
+  </label>
 
-          <label for="ping-number">
-            Machine number
-            <select id="ping-number" name="number">
-              <option value="1">1</option>
-              <option value="2">2</option>
-              <option value="3">3</option>
-              <option value="4">4</option>
-            </select>
-          </label>
+  <label for="ping-type">
+    Machine type
+    <select id="ping-type" name="type">
+      <option value="Washer">Washer</option>
+      <option value="Dryer">Dryer</option>
+    </select>
+  </label>
 
-          <button type="submit" class="secondary">Send ping</button>
-        </form>
+  <label for="ping-number">
+    Machine number
+    <select id="ping-number" name="number">
+      <option value="1">1</option>
+      <option value="2">2</option>
+      <option value="3">3</option>
+      <option value="4">4</option>
+    </select>
+  </label>
+
+  <button type="submit" class="secondary">Send ping</button>
+</form>
+
 
         <form id="collect" class="panel">
           <h3>&#10003; Collect laundry</h3>
