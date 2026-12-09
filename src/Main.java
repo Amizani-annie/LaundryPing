@@ -14,12 +14,18 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
+import java.security.GeneralSecurityException;
+import java.security.Security;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import java.util.Base64;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import nl.martijndwars.webpush.PushService;
+import nl.martijndwars.webpush.Notification;
+import nl.martijndwars.webpush.jwt.nimbus.NimbusJwtFactory;
 
 public class Main {
     private static final int MAX_MACHINES = 8;
@@ -30,7 +36,10 @@ public class Main {
     private static final Path MACHINES_FILE = DATA_DIRECTORY.resolve("machines.txt");
     private static final Path STUDENTS_FILE = DATA_DIRECTORY.resolve("students.txt");
     private static final Path NOTIFICATIONS_FILE = DATA_DIRECTORY.resolve("notifications.txt");
+    private static final Path PUSH_SUBSCRIPTIONS_FILE =
+        DATA_DIRECTORY.resolve("push-subscriptions.txt");
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static PushService pushService;
 
     private static final Laundry[] machines = new Laundry[MAX_MACHINES];
     private static int machineCount;
@@ -40,15 +49,24 @@ public class Main {
             new LaundryNotification[MAX_NOTIFICATIONS];
     private static int notificationCount;
     private static long nextNotificationId = 1;
+    private static final int MAX_PUSH_SUBSCRIPTIONS = 1000;
+
+private static final PushSubscription[] pushSubscriptions =
+        new PushSubscription[MAX_PUSH_SUBSCRIPTIONS];
+
+private static int pushSubscriptionCount;
 
     public static void main(String[] args) throws Exception {
-        loadData();
+    Security.addProvider(new BouncyCastleProvider());
+
+    loadData();
 
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
         server.createContext("/api/machines", Main::machines);
         server.createContext("/api/register", Main::register);
         server.createContext("/api/register-token", Main::registerToken);
+        server.createContext("/api/push/public-key", Main::getPushPublicKey);
         server.createContext("/api/ping", Main::ping);
         server.createContext("/api/collect", Main::collect);
         server.createContext("/api/notifications", Main::getNotifications);
@@ -124,7 +142,20 @@ public class Main {
             this.sessionToken = sessionToken;
         }
     }
+    private static class PushSubscription {
+    private final String studentName;
+    private final String endpoint;
+    private final String p256dh;
+    private final String auth;
 
+    PushSubscription(String studentName, String endpoint,
+                     String p256dh, String auth) {
+        this.studentName = studentName;
+        this.endpoint = endpoint;
+        this.p256dh = p256dh;
+        this.auth = auth;
+    }
+}
     private static class LaundryNotification {
         private final long id;
         private final String senderName;
@@ -199,6 +230,8 @@ public class Main {
             createFileIfMissing(MACHINES_FILE);
             createFileIfMissing(STUDENTS_FILE);
             createFileIfMissing(NOTIFICATIONS_FILE);
+            createFileIfMissing(PUSH_SUBSCRIPTIONS_FILE);
+            loadPushSubscriptions();
             loadStudents();
             loadMachines();
             loadNotifications();
@@ -207,6 +240,36 @@ public class Main {
             throw new DataStorageException("Could not initialise the data files.", e);
         }
     }
+
+    
+private static synchronized PushService getPushService()
+        throws GeneralSecurityException {
+
+    if (pushService != null) {
+        return pushService;
+    }
+
+    String publicKey = System.getenv("VAPID_PUBLIC_KEY");
+    String privateKey = System.getenv("VAPID_PRIVATE_KEY");
+    String subject = System.getenv("VAPID_SUBJECT");
+
+    if (publicKey == null || publicKey.isBlank()
+            || privateKey == null || privateKey.isBlank()
+            || subject == null || subject.isBlank()) {
+        throw new GeneralSecurityException(
+                "VAPID environment variables are not configured.");
+    }
+
+    pushService = PushService.builder()
+        .withVapidPublicKey(publicKey)
+        .withVapidPrivateKey(privateKey)
+        .withVapidSubject(subject)
+        .withJwtFactory(new NimbusJwtFactory())
+        .build();
+
+    return pushService;
+}
+
 
     private static void createFileIfMissing(Path file) throws IOException {
         if (!Files.exists(file)) {
@@ -308,6 +371,56 @@ public class Main {
         }
     }
 
+private static void loadPushSubscriptions()
+        throws DataStorageException {
+
+    try (BufferedReader reader = Files.newBufferedReader(
+            PUSH_SUBSCRIPTIONS_FILE, StandardCharsets.UTF_8)) {
+
+        String line;
+
+        while ((line = reader.readLine()) != null) {
+
+            if (line.isEmpty()) {
+                continue;
+            }
+
+            String[] fields = line.split("\\t", -1);
+
+            if (fields.length != 4) {
+                throw new DataStorageException(
+                        "Invalid push subscription record.");
+            }
+
+            if (pushSubscriptionCount == pushSubscriptions.length) {
+                throw new DataStorageException(
+                        "Push subscription storage is full.");
+            }
+
+            String studentName = decode(fields[0]);
+            String endpoint = decode(fields[1]);
+            String p256dh = decode(fields[2]);
+            String auth = decode(fields[3]);
+
+            if (studentName.isEmpty() || endpoint.isEmpty()
+                    || p256dh.isEmpty() || auth.isEmpty()) {
+                throw new DataStorageException(
+                        "Push subscription contains empty fields.");
+            }
+
+            pushSubscriptions[pushSubscriptionCount++] =
+                    new PushSubscription(
+                            studentName, endpoint, p256dh, auth);
+        }
+
+    } catch (IOException | IllegalArgumentException e) {
+
+        throw new DataStorageException(
+                "Could not load push-subscriptions.txt.", e);
+    }
+}
+
+
     private static int parseSavedNumber(String value, String fileName)
             throws DataStorageException {
         try {
@@ -318,10 +431,11 @@ public class Main {
     }
 
     private static void saveData() throws DataStorageException {
-        saveStudents();
-        saveMachines();
-        saveNotifications();
-    }
+    saveStudents();
+    saveMachines();
+    saveNotifications();
+    savePushSubscriptions();
+}
 
     private static void saveStudents() throws DataStorageException {
         Path temporary = temporaryPath(STUDENTS_FILE);
@@ -367,6 +481,34 @@ public class Main {
         }
         replaceFile(temporary, NOTIFICATIONS_FILE);
     }
+    
+private static void savePushSubscriptions()
+        throws DataStorageException {
+
+    Path temporary = temporaryPath(PUSH_SUBSCRIPTIONS_FILE);
+
+    try (BufferedWriter writer = newWriter(temporary)) {
+
+        for (int i = 0; i < pushSubscriptionCount; i++) {
+            PushSubscription subscription = pushSubscriptions[i];
+
+            writer.write(
+                    encode(subscription.studentName) + "\t"
+                    + encode(subscription.endpoint) + "\t"
+                    + encode(subscription.p256dh) + "\t"
+                    + encode(subscription.auth)
+            );
+
+            writer.newLine();
+        }
+
+    } catch (IOException e) {
+        throw new DataStorageException(
+                "Could not save push-subscriptions.txt.", e);
+    }
+
+    replaceFile(temporary, PUSH_SUBSCRIPTIONS_FILE);
+}
 
     private static BufferedWriter newWriter(Path file) throws IOException {
         return Files.newBufferedWriter(file, StandardCharsets.UTF_8,
@@ -691,9 +833,13 @@ private static void ping(HttpExchange exchange) throws IOException {
                 type, number, System.currentTimeMillis(), false);
 
         changed = true;
-        saveData();
+saveData();
 
-        sendJson(exchange, 200,
+// Send browser push notification to the laundry owner.
+sendPushToStudent(
+        laundry.getOwnerName(), senderName, type, number);
+
+sendJson(exchange, 200,
                 "{\"message\":\"Ping sent to "
                         + jsonEscape(laundry.getOwnerName()) + "!\"}");
 
@@ -712,6 +858,71 @@ private static void ping(HttpExchange exchange) throws IOException {
         sendJson(exchange, 500, jsonMessage(e.getMessage()));
     }
 }
+
+   
+private static void sendPushToStudent(
+        String ownerName, String senderName,
+        String type, int number) {
+
+    try {
+        PushService service = getPushService();
+
+        String payload = "{"
+                + "\"title\":\"LaundryPing\","
+                + "\"body\":\"" + jsonEscape(senderName)
+                + " is waiting for you to collect your "
+                + jsonEscape(type) + " #" + number + "!\""
+                + "}";
+
+        System.out.println("Push subscriptions saved: "
+        + pushSubscriptionCount);
+System.out.println("Looking for laundry owner: " + ownerName);
+
+for (int i = 0; i < pushSubscriptionCount; i++) {
+    PushSubscription subscription = pushSubscriptions[i];
+
+    System.out.println("Checking subscription for: "
+            + subscription.studentName);
+
+    if (!subscription.studentName.equalsIgnoreCase(ownerName)) {
+        continue;
+    }
+
+    System.out.println("Matching push subscription found!");
+
+            try {
+                Notification notification = Notification.builder()
+                        .endpoint(subscription.endpoint)
+                        .userPublicKey(subscription.p256dh)
+                        .userAuth(subscription.auth)
+                        .payload(payload)
+                        .ttl(3600)
+                        .build();
+
+                System.out.println("Sending push now...");
+
+try {
+    var response = service.send(notification);
+    System.out.println("Push response: HTTP " + response.statusCode());
+} catch (Exception e) {
+    System.err.println("PUSH SENDING FAILED:");
+    e.printStackTrace();
+}
+
+            } catch (Exception e) {
+                System.err.println(
+                        "Could not send push notification to "
+                        + ownerName);
+                e.printStackTrace();
+            }
+        }
+
+    } catch (Exception e) {
+        System.err.println("Browser push service is unavailable.");
+        e.printStackTrace();
+    }
+}
+
 
 
     private static void collect(HttpExchange exchange) throws IOException {
@@ -804,10 +1015,107 @@ private static void ping(HttpExchange exchange) throws IOException {
         sendJson(exchange, 200, result.append("]").toString());
     }
 
-    private static void registerToken(HttpExchange exchange) throws IOException {
-        sendJson(exchange, 501,
-                "{\"message\":\"Push notification tokens are not supported by file storage.\"}");
+    
+private static void registerToken(HttpExchange exchange) throws IOException {
+
+    if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+        sendJson(exchange, 405,
+                "{\"message\":\"POST method required.\"}");
+        return;
     }
+
+    Student student = getRequestStudent(exchange);
+
+    if (student == null) {
+        sendJson(exchange, 401,
+                "{\"message\":\"Please register or log in first.\"}");
+        return;
+    }
+
+    String body = new String(
+            exchange.getRequestBody().readAllBytes(),
+            StandardCharsets.UTF_8
+    );
+
+    String endpoint = extractJsonField(body, "endpoint");
+    String p256dh = extractJsonField(body, "p256dh");
+    String auth = extractJsonField(body, "auth");
+
+    if (endpoint == null || p256dh == null || auth == null
+            || endpoint.isBlank() || p256dh.isBlank() || auth.isBlank()) {
+        sendJson(exchange, 400,
+                "{\"message\":\"Invalid push subscription.\"}");
+        return;
+    }
+
+    try {
+        URI.create(endpoint);
+        Base64.getUrlDecoder().decode(p256dh);
+        Base64.getUrlDecoder().decode(auth);
+    } catch (IllegalArgumentException e) {
+        sendJson(exchange, 400,
+                "{\"message\":\"Invalid subscription data.\"}");
+        return;
+    }
+
+    int existingIndex = -1;
+
+    for (int i = 0; i < pushSubscriptionCount; i++) {
+        if (pushSubscriptions[i].studentName.equals(student.name)) {
+            existingIndex = i;
+            break;
+        }
+    }
+
+    if (existingIndex == -1
+            && pushSubscriptionCount == pushSubscriptions.length) {
+        sendJson(exchange, 507,
+                "{\"message\":\"Push subscription storage is full.\"}");
+        return;
+    }
+
+    PushSubscription subscription =
+            new PushSubscription(student.name, endpoint, p256dh, auth);
+
+    if (existingIndex >= 0) {
+        pushSubscriptions[existingIndex] = subscription;
+    } else {
+        pushSubscriptions[pushSubscriptionCount++] = subscription;
+    }
+
+    try {
+        savePushSubscriptions();
+    } catch (DataStorageException e) {
+        sendJson(exchange, 500,
+                "{\"message\":\"Could not save push subscription.\"}");
+        return;
+    }
+
+    sendJson(exchange, 200,
+            "{\"message\":\"Push subscription registered successfully.\"}");
+}
+
+private static void getPushPublicKey(HttpExchange exchange)
+        throws IOException {
+
+    if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+        sendJson(exchange, 405,
+                "{\"message\":\"GET method required.\"}");
+        return;
+    }
+
+    String publicKey = System.getenv("VAPID_PUBLIC_KEY");
+
+    if (publicKey == null || publicKey.isBlank()) {
+        sendJson(exchange, 500,
+                "{\"message\":\"Push notifications are not configured.\"}");
+        return;
+    }
+
+    sendJson(exchange, 200,
+            "{\"publicKey\":\"" + jsonEscape(publicKey) + "\"}");
+}
+
     
     // ==========================================
     // LAUNDERYPING AI ASSISTANT - GEMINI API
@@ -1103,11 +1411,17 @@ private static void ping(HttpExchange exchange) throws IOException {
             exchange.close();
             return;
         }
-        String contentType = requestPath.endsWith(".css")
-                ? "text/css; charset=utf-8"
-                : requestPath.endsWith(".js")
-                ? "application/javascript; charset=utf-8"
-                : "text/html; charset=utf-8";
+        String contentType;
+
+if (requestPath.endsWith(".css")) {
+    contentType = "text/css; charset=utf-8";
+} else if (requestPath.endsWith(".js")) {
+    contentType = "application/javascript; charset=utf-8";
+} else if (requestPath.endsWith(".json")) {
+    contentType = "application/json; charset=utf-8";
+} else {
+    contentType = "text/html; charset=utf-8";
+}
         byte[] body = Files.readAllBytes(file);
         exchange.getResponseHeaders().set("Content-Type", contentType);
         exchange.sendResponseHeaders(200, body.length);
