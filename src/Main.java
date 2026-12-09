@@ -1,46 +1,798 @@
-import com.sun.net.httpserver.*;
-import java.io.*;
-import java.net.*;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
-import java.util.*;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.util.Base64;
 
 public class Main {
- static class Laundry { String name,type; int number; Laundry(String n,String t,int x){name=n;type=t;number=x;} }
- static List<Laundry> records=new ArrayList<>();
- public static void main(String[] args)throws Exception{
-  int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
-  HttpServer s=HttpServer.create(new InetSocketAddress("0.0.0.0", port),0);
-  s.createContext("/api/machines",Main::machines); s.createContext("/api/register",Main::register);
-  s.createContext("/api/ping",Main::ping); s.createContext("/api/collect",Main::collect);
-  s.createContext("/",Main::staticFiles); s.start();
-  System.out.println("LaundryPing server started on port " + port + " (stop with Ctrl+C)");
- }
- static Laundry find(String t,int n){for(Laundry x:records)if(x.type.equalsIgnoreCase(t)&&x.number==n)return x;return null;}
- static Map<String,String> form(HttpExchange e)throws IOException{
-  String b=new String(e.getRequestBody().readAllBytes(),StandardCharsets.UTF_8); Map<String,String> m=new HashMap<>();
-  for(String p:b.split("&")){String[] a=p.split("=",2);if(a.length==2)m.put(URLDecoder.decode(a[0],StandardCharsets.UTF_8),URLDecoder.decode(a[1],StandardCharsets.UTF_8));}return m;
- }
- static int num(Map<String,String> m){try{return Integer.parseInt(m.getOrDefault("number","0"));}catch(Exception e){return 0;}}
- static String esc(String x){return x.replace("\\","\\\\").replace("\"","\\\"").replace("\n"," ").replace("\r"," ");}
- static void json(HttpExchange e,int c,String b)throws IOException{byte[] a=b.getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(c,a.length);e.getResponseBody().write(a);e.close();}
- static void machines(HttpExchange e)throws IOException{
-  StringBuilder b=new StringBuilder("[");boolean first=true;
-  for(String t:new String[]{"Washer","Dryer"})for(int n=1;n<=4;n++){Laundry x=find(t,n);if(!first)b.append(",");first=false;b.append("{\"type\":\"").append(t).append("\",\"number\":").append(n).append(",\"occupied\":").append(x!=null).append(",\"name\":\"").append(x==null?"":esc(x.name)).append("\"}");}
-  json(e,200,b.append("]").toString());
- }
- static void register(HttpExchange e)throws IOException{
-  Map<String,String> m=form(e);String name=m.getOrDefault("name","").trim(),t=m.getOrDefault("type","");int n=num(m);
-  if(name.isEmpty()||!(t.equals("Washer")||t.equals("Dryer"))||n<1||n>4){json(e,400,"{\"message\":\"Enter a name and choose a valid machine.\"}");return;}
-  if(find(t,n)!=null){json(e,409,"{\"message\":\"That machine is already occupied.\"}");return;}
-  records.add(new Laundry(name,t,n));json(e,200,"{\"message\":\"Laundry registered successfully!\"}");
- }
- static void ping(HttpExchange e)throws IOException{Map<String,String>m=form(e);Laundry x=find(m.getOrDefault("type",""),num(m));json(e,x==null?404:200,"{\"message\":\""+(x==null?"This machine is available. Nobody to ping!":"PING SENT! Reminder for "+esc(x.name)+": please collect your laundry.")+"\"}");}
- static void collect(HttpExchange e)throws IOException{Map<String,String>m=form(e);Laundry x=find(m.getOrDefault("type",""),num(m));if(x==null){json(e,404,"{\"message\":\"This machine is already available.\"}");return;}records.remove(x);json(e,200,"{\"message\":\"Laundry collected. Machine is now available!\"}");}
- static void staticFiles(HttpExchange e)throws IOException{
-  String p=e.getRequestURI().getPath();if(p.equals("/"))p="/index.html";Path root=Paths.get("public").toAbsolutePath().normalize(),f=root.resolve(p.substring(1)).normalize();
-  if(!f.startsWith(root)||!Files.exists(f)||Files.isDirectory(f)){e.sendResponseHeaders(404,-1);e.close();return;}
-  String ct=p.endsWith(".css")?"text/css; charset=utf-8":p.endsWith(".js")?"application/javascript; charset=utf-8":"text/html; charset=utf-8";
-  byte[] b=Files.readAllBytes(f);e.getResponseHeaders().set("Content-Type",ct);e.sendResponseHeaders(200,b.length);e.getResponseBody().write(b);e.close();
- }
+    private static final int MAX_MACHINES = 8;
+    private static final int MAX_STUDENTS = 1000;
+    private static final int MAX_NOTIFICATIONS = 10000;
+    private static final String SESSION_COOKIE = "LAUNDERYPING_SESSION";
+    private static final Path DATA_DIRECTORY = Paths.get("data");
+    private static final Path MACHINES_FILE = DATA_DIRECTORY.resolve("machines.txt");
+    private static final Path STUDENTS_FILE = DATA_DIRECTORY.resolve("students.txt");
+    private static final Path NOTIFICATIONS_FILE = DATA_DIRECTORY.resolve("notifications.txt");
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private static final Laundry[] machines = new Laundry[MAX_MACHINES];
+    private static int machineCount;
+    private static final Student[] students = new Student[MAX_STUDENTS];
+    private static int studentCount;
+    private static final LaundryNotification[] notifications =
+            new LaundryNotification[MAX_NOTIFICATIONS];
+    private static int notificationCount;
+    private static long nextNotificationId = 1;
+
+    public static void main(String[] args) throws Exception {
+        loadData();
+
+        int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
+        HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
+        server.createContext("/api/machines", Main::machines);
+        server.createContext("/api/register", Main::register);
+        server.createContext("/api/register-token", Main::registerToken);
+        server.createContext("/api/ping", Main::ping);
+        server.createContext("/api/collect", Main::collect);
+        server.createContext("/api/notifications", Main::getNotifications);
+        server.createContext("/", Main::staticFiles);
+        server.start();
+
+        System.out.println("LaundryPing server started on port " + port);
+        System.out.println("Loaded " + machineCount + " machines, " + studentCount
+                + " students and " + notificationCount + " notifications.");
+    }
+
+    private abstract static class Laundry {
+        private final String ownerName;
+        private final int number;
+
+        Laundry(String ownerName, int number) {
+            this.ownerName = ownerName;
+            this.number = number;
+        }
+
+        abstract String getType();
+
+        abstract int getTypicalCycleMinutes();
+
+        String getOwnerName() {
+            return ownerName;
+        }
+
+        int getNumber() {
+            return number;
+        }
+    }
+
+    private static class Washer extends Laundry {
+        Washer(String ownerName, int number) {
+            super(ownerName, number);
+        }
+
+        @Override
+        String getType() {
+            return "Washer";
+        }
+
+        @Override
+        int getTypicalCycleMinutes() {
+            return 45;
+        }
+    }
+
+    private static class Dryer extends Laundry {
+        Dryer(String ownerName, int number) {
+            super(ownerName, number);
+        }
+
+        @Override
+        String getType() {
+            return "Dryer";
+        }
+
+        @Override
+        int getTypicalCycleMinutes() {
+            return 60;
+        }
+    }
+
+    private static class Student {
+        private final String name;
+        private String sessionToken;
+
+        Student(String name, String sessionToken) {
+            this.name = name;
+            this.sessionToken = sessionToken;
+        }
+    }
+
+    private static class LaundryNotification {
+        private final long id;
+        private final String senderName;
+        private final String ownerName;
+        private final String machineType;
+        private final int machineNumber;
+        private final long createdAt;
+        private final boolean read;
+
+        LaundryNotification(long id, String senderName, String ownerName,
+                            String machineType, int machineNumber,
+                            long createdAt, boolean read) {
+            this.id = id;
+            this.senderName = senderName;
+            this.ownerName = ownerName;
+            this.machineType = machineType;
+            this.machineNumber = machineNumber;
+            this.createdAt = createdAt;
+            this.read = read;
+        }
+    }
+
+    private static class InvalidMachineException extends Exception {
+        InvalidMachineException(String message) {
+            super(message);
+        }
+    }
+
+    private static class MachineOccupiedException extends Exception {
+        MachineOccupiedException(String message) {
+            super(message);
+        }
+    }
+
+    private static class DataStorageException extends Exception {
+        DataStorageException(String message, Throwable cause) {
+            super(message, cause);
+        }
+
+        DataStorageException(String message) {
+            super(message);
+        }
+    }
+
+    private static class FormData {
+        private final String[] names = new String[16];
+        private final String[] values = new String[16];
+        private int count;
+
+        String get(String name) {
+            for (int i = 0; i < count; i++) {
+                if (names[i].equals(name)) {
+                    return values[i];
+                }
+            }
+            return "";
+        }
+
+        void add(String name, String value) throws InvalidMachineException {
+            if (count == names.length) {
+                throw new InvalidMachineException("Too many form fields.");
+            }
+            names[count] = name;
+            values[count] = value;
+            count++;
+        }
+    }
+
+    private static void loadData() throws DataStorageException {
+        try {
+            Files.createDirectories(DATA_DIRECTORY);
+            createFileIfMissing(MACHINES_FILE);
+            createFileIfMissing(STUDENTS_FILE);
+            createFileIfMissing(NOTIFICATIONS_FILE);
+            loadStudents();
+            loadMachines();
+            loadNotifications();
+            saveData();
+        } catch (IOException e) {
+            throw new DataStorageException("Could not initialise the data files.", e);
+        }
+    }
+
+    private static void createFileIfMissing(Path file) throws IOException {
+        if (!Files.exists(file)) {
+            Files.createFile(file);
+        }
+    }
+
+    private static void loadStudents() throws DataStorageException {
+        try (BufferedReader reader = Files.newBufferedReader(STUDENTS_FILE, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                String[] fields = line.split("\\t", -1);
+                if (fields.length < 1 || fields.length > 2) {
+                    throw new DataStorageException("Invalid student record in students.txt.");
+                }
+                String name = decode(fields[0]);
+                String token = fields.length == 2 && !fields[1].isEmpty()
+                        ? fields[1] : newSessionToken();
+                if (findStudentByName(name) == null) {
+                    addStudent(name, token);
+                }
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            throw new DataStorageException("Could not load students from students.txt.", e);
+        }
+    }
+
+    private static void loadMachines() throws DataStorageException {
+        try (BufferedReader reader = Files.newBufferedReader(MACHINES_FILE, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                String[] fields = line.split("\\t", -1);
+                if (fields.length != 3) {
+                    throw new DataStorageException("Invalid machine record in machines.txt.");
+                }
+                String type = fields[0];
+                int number = parseSavedNumber(fields[1], "machines.txt");
+                String ownerName = decode(fields[2]);
+                validateMachine(type, number);
+                if (findMachine(type, number) != null) {
+                    throw new DataStorageException("Duplicate machine in machines.txt.");
+                }
+                if (machineCount == machines.length) {
+                    throw new DataStorageException("machines.txt contains too many machines.");
+                }
+                machines[machineCount++] = createLaundry(type, ownerName, number);
+                if (findStudentByName(ownerName) == null) {
+                    addStudent(ownerName, newSessionToken());
+                }
+            }
+        } catch (IOException | IllegalArgumentException | InvalidMachineException e) {
+            throw new DataStorageException("Could not load machines from machines.txt.", e);
+        }
+    }
+
+    private static void loadNotifications() throws DataStorageException {
+        try (BufferedReader reader =
+                     Files.newBufferedReader(NOTIFICATIONS_FILE, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.isEmpty()) {
+                    continue;
+                }
+                String[] fields = line.split("\\t", -1);
+                if (fields.length != 7) {
+                    throw new DataStorageException(
+                            "Invalid notification record in notifications.txt.");
+                }
+                if (notificationCount == notifications.length) {
+                    throw new DataStorageException(
+                            "notifications.txt contains too many records.");
+                }
+                long id = Long.parseLong(fields[0]);
+                String sender = decode(fields[1]);
+                String owner = decode(fields[2]);
+                String type = fields[3];
+                int number = parseSavedNumber(fields[4], "notifications.txt");
+                long createdAt = Long.parseLong(fields[5]);
+                if (!fields[6].equals("true") && !fields[6].equals("false")) {
+                    throw new DataStorageException("Invalid notification read flag.");
+                }
+                validateMachine(type, number);
+                notifications[notificationCount++] = new LaundryNotification(
+                        id, sender, owner, type, number, createdAt,
+                        Boolean.parseBoolean(fields[6]));
+                if (id >= nextNotificationId) {
+                    nextNotificationId = id + 1;
+                }
+            }
+        } catch (IOException | IllegalArgumentException | InvalidMachineException e) {
+            throw new DataStorageException(
+                    "Could not load notifications from notifications.txt.", e);
+        }
+    }
+
+    private static int parseSavedNumber(String value, String fileName)
+            throws DataStorageException {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new DataStorageException("Invalid machine number in " + fileName + ".", e);
+        }
+    }
+
+    private static void saveData() throws DataStorageException {
+        saveStudents();
+        saveMachines();
+        saveNotifications();
+    }
+
+    private static void saveStudents() throws DataStorageException {
+        Path temporary = temporaryPath(STUDENTS_FILE);
+        try (BufferedWriter writer = newWriter(temporary)) {
+            for (int i = 0; i < studentCount; i++) {
+                writer.write(encode(students[i].name) + "\t" + students[i].sessionToken);
+                writer.newLine();
+            }
+        } catch (IOException e) {
+            throw new DataStorageException("Could not save students.txt.", e);
+        }
+        replaceFile(temporary, STUDENTS_FILE);
+    }
+
+    private static void saveMachines() throws DataStorageException {
+        Path temporary = temporaryPath(MACHINES_FILE);
+        try (BufferedWriter writer = newWriter(temporary)) {
+            for (int i = 0; i < machineCount; i++) {
+                Laundry laundry = machines[i];
+                writer.write(laundry.getType() + "\t" + laundry.getNumber() + "\t"
+                        + encode(laundry.getOwnerName()));
+                writer.newLine();
+            }
+        } catch (IOException e) {
+            throw new DataStorageException("Could not save machines.txt.", e);
+        }
+        replaceFile(temporary, MACHINES_FILE);
+    }
+
+    private static void saveNotifications() throws DataStorageException {
+        Path temporary = temporaryPath(NOTIFICATIONS_FILE);
+        try (BufferedWriter writer = newWriter(temporary)) {
+            for (int i = 0; i < notificationCount; i++) {
+                LaundryNotification notification = notifications[i];
+                writer.write(notification.id + "\t" + encode(notification.senderName) + "\t"
+                        + encode(notification.ownerName) + "\t" + notification.machineType
+                        + "\t" + notification.machineNumber + "\t"
+                        + notification.createdAt + "\t" + notification.read);
+                writer.newLine();
+            }
+        } catch (IOException e) {
+            throw new DataStorageException("Could not save notifications.txt.", e);
+        }
+        replaceFile(temporary, NOTIFICATIONS_FILE);
+    }
+
+    private static BufferedWriter newWriter(Path file) throws IOException {
+        return Files.newBufferedWriter(file, StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE);
+    }
+
+    private static Path temporaryPath(Path file) {
+        return file.resolveSibling(file.getFileName() + ".tmp");
+    }
+
+    private static void replaceFile(Path temporary, Path destination)
+            throws DataStorageException {
+        try {
+            try {
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            throw new DataStorageException("Could not replace " + destination + ".", e);
+        }
+    }
+
+    private static void restoreFilesAfterFailure(DataStorageException failure) {
+        try {
+            saveData();
+        } catch (DataStorageException restoreFailure) {
+            failure.addSuppressed(restoreFailure);
+        }
+    }
+
+    private static String encode(String value) {
+        return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String decode(String value) {
+        return new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+    }
+
+    private static String newSessionToken() {
+        byte[] bytes = new byte[24];
+        RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static void validateMachine(String type, int number)
+            throws InvalidMachineException {
+        if (!"Washer".equals(type) && !"Dryer".equals(type)) {
+            throw new InvalidMachineException("Choose a washer or dryer.");
+        }
+        if (number < 1 || number > 4) {
+            throw new InvalidMachineException("Machine number must be from 1 to 4.");
+        }
+    }
+
+    private static Laundry createLaundry(String type, String ownerName, int number)
+            throws InvalidMachineException {
+        validateMachine(type, number);
+        if ("Washer".equals(type)) {
+            return new Washer(ownerName, number);
+        }
+        if ("Dryer".equals(type)) {
+            return new Dryer(ownerName, number);
+        }
+        throw new InvalidMachineException("Choose a washer or dryer.");
+    }
+
+    private static Laundry findMachine(String type, int number) {
+        for (int i = 0; i < machineCount; i++) {
+            if (machines[i].getType().equals(type) && machines[i].getNumber() == number) {
+                return machines[i];
+            }
+        }
+        return null;
+    }
+
+    private static Student findStudentByName(String name) {
+        for (int i = 0; i < studentCount; i++) {
+            if (students[i].name.equalsIgnoreCase(name)) {
+                return students[i];
+            }
+        }
+        return null;
+    }
+
+    private static Student findStudentByToken(String token) {
+        if (token == null || token.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < studentCount; i++) {
+            if (students[i].sessionToken.equals(token)) {
+                return students[i];
+            }
+        }
+        return null;
+    }
+
+    private static Student addStudent(String name, String token)
+            throws DataStorageException {
+        if (studentCount == students.length) {
+            throw new DataStorageException("Student storage is full.");
+        }
+        Student student = new Student(name, token);
+        students[studentCount++] = student;
+        return student;
+    }
+
+    private static Student getRequestStudent(HttpExchange exchange) {
+        String cookieHeader = exchange.getRequestHeaders().getFirst("Cookie");
+        if (cookieHeader == null) {
+            return null;
+        }
+        String[] cookies = cookieHeader.split(";");
+        for (int i = 0; i < cookies.length; i++) {
+            String cookie = cookies[i].trim();
+            String prefix = SESSION_COOKIE + "=";
+            if (cookie.startsWith(prefix)) {
+                return findStudentByToken(cookie.substring(prefix.length()));
+            }
+        }
+        return null;
+    }
+
+    private static FormData readForm(HttpExchange exchange)
+            throws IOException, InvalidMachineException {
+        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        FormData data = new FormData();
+        if (body.isEmpty()) {
+            return data;
+        }
+        try {
+            String[] pairs = body.split("&");
+            for (int i = 0; i < pairs.length; i++) {
+                String[] pair = pairs[i].split("=", 2);
+                String name = URLDecoder.decode(pair[0], StandardCharsets.UTF_8);
+                String value = pair.length == 2
+                        ? URLDecoder.decode(pair[1], StandardCharsets.UTF_8) : "";
+                data.add(name, value);
+            }
+        } catch (IllegalArgumentException e) {
+            throw new InvalidMachineException("Form data is invalid.");
+        }
+        return data;
+    }
+
+    private static void machines(HttpExchange exchange) throws IOException {
+        StringBuilder result = new StringBuilder("[");
+        boolean first = true;
+        for (int typeIndex = 0; typeIndex < 2; typeIndex++) {
+            String type = typeIndex == 0 ? "Washer" : "Dryer";
+            for (int number = 1; number <= 4; number++) {
+                Laundry laundry = findMachine(type, number);
+                if (!first) {
+                    result.append(",");
+                }
+                first = false;
+                result.append("{\"type\":\"").append(type)
+                        .append("\",\"number\":").append(number)
+                        .append(",\"occupied\":").append(laundry != null)
+                        .append(",\"name\":\"")
+                        .append(laundry == null ? "" : jsonEscape(laundry.getOwnerName()))
+                        .append("\",\"typicalCycleMinutes\":")
+                        .append(laundry == null
+                                ? typicalCycleMinutes(type) : laundry.getTypicalCycleMinutes())
+                        .append("}");
+            }
+        }
+        sendJson(exchange, 200, result.append("]").toString());
+    }
+
+    private static int typicalCycleMinutes(String type) {
+        if ("Washer".equals(type)) {
+            return new Washer("", 0).getTypicalCycleMinutes();
+        }
+        return new Dryer("", 0).getTypicalCycleMinutes();
+    }
+
+    private static void register(HttpExchange exchange) throws IOException {
+        int oldMachineCount = machineCount;
+        int oldStudentCount = studentCount;
+        boolean changed = false;
+        Student existingStudent = null;
+        String oldToken = null;
+        try {
+            FormData form = readForm(exchange);
+            String name = form.get("name").trim();
+            String type = form.get("type");
+            int number = parseNumber(form.get("number"));
+            if (name.isEmpty() || name.length() > 40) {
+                throw new InvalidMachineException("Enter a name of up to 40 characters.");
+            }
+            validateMachine(type, number);
+            if (findMachine(type, number) != null) {
+                throw new MachineOccupiedException("That machine is already occupied.");
+            }
+            if (machineCount == machines.length) {
+                throw new DataStorageException("Machine storage is full.");
+            }
+
+            existingStudent = findStudentByName(name);
+            if (existingStudent == null) {
+                existingStudent = addStudent(name, newSessionToken());
+            } else {
+                oldToken = existingStudent.sessionToken;
+                existingStudent.sessionToken = newSessionToken();
+            }
+            machines[machineCount++] = createLaundry(type, name, number);
+            changed = true;
+            saveData();
+
+            exchange.getResponseHeaders().add("Set-Cookie",
+                    SESSION_COOKIE + "=" + existingStudent.sessionToken
+                            + "; Path=/; HttpOnly; SameSite=Lax");
+            sendJson(exchange, 200, "{\"message\":\"Laundry registered successfully!\"}");
+        } catch (InvalidMachineException e) {
+            sendJson(exchange, 400, jsonMessage(e.getMessage()));
+        } catch (MachineOccupiedException e) {
+            sendJson(exchange, 409, jsonMessage(e.getMessage()));
+        } catch (DataStorageException e) {
+            if (changed) {
+                machineCount = oldMachineCount;
+                machines[machineCount] = null;
+                if (oldStudentCount < studentCount) {
+                    students[oldStudentCount] = null;
+                    studentCount = oldStudentCount;
+                } else if (existingStudent != null) {
+                    existingStudent.sessionToken = oldToken;
+                }
+                restoreFilesAfterFailure(e);
+            }
+            e.printStackTrace();
+            sendJson(exchange, 500, jsonMessage(e.getMessage()));
+        }
+    }
+
+    private static void ping(HttpExchange exchange) throws IOException {
+        Student sender = getRequestStudent(exchange);
+        if (sender == null) {
+            sendJson(exchange, 401, "{\"message\":\"Register your laundry first.\"}");
+            return;
+        }
+
+        int oldNotificationCount = notificationCount;
+        long oldNextId = nextNotificationId;
+        boolean changed = false;
+        try {
+            FormData form = readForm(exchange);
+            String type = form.get("type");
+            int number = parseNumber(form.get("number"));
+            validateMachine(type, number);
+            Laundry laundry = findMachine(type, number);
+            if (laundry == null) {
+                sendJson(exchange, 404,
+                        "{\"message\":\"This machine is available. Nobody to ping!\"}");
+                return;
+            }
+            if (sender.name.equalsIgnoreCase(laundry.getOwnerName())) {
+                sendJson(exchange, 400,
+                        "{\"message\":\"You cannot ping your own laundry.\"}");
+                return;
+            }
+            if (notificationCount == notifications.length) {
+                throw new DataStorageException("Notification storage is full.");
+            }
+
+            notifications[notificationCount++] = new LaundryNotification(
+                    nextNotificationId++, sender.name, laundry.getOwnerName(),
+                    type, number, System.currentTimeMillis(), false);
+            changed = true;
+            saveData();
+            sendJson(exchange, 200, "{\"message\":\"Ping sent to "
+                    + jsonEscape(laundry.getOwnerName()) + "!\"}");
+        } catch (InvalidMachineException e) {
+            sendJson(exchange, 400, jsonMessage(e.getMessage()));
+        } catch (DataStorageException e) {
+            if (changed) {
+                notifications[oldNotificationCount] = null;
+                notificationCount = oldNotificationCount;
+                nextNotificationId = oldNextId;
+                restoreFilesAfterFailure(e);
+            }
+            e.printStackTrace();
+            sendJson(exchange, 500, jsonMessage(e.getMessage()));
+        }
+    }
+
+    private static void collect(HttpExchange exchange) throws IOException {
+        Student requester = getRequestStudent(exchange);
+        if (requester == null) {
+            sendJson(exchange, 401, "{\"message\":\"Register your laundry first.\"}");
+            return;
+        }
+
+        boolean changed = false;
+        int machineIndex = -1;
+        Laundry removedMachine = null;
+        try {
+            FormData form = readForm(exchange);
+            String type = form.get("type");
+            int number = parseNumber(form.get("number"));
+            validateMachine(type, number);
+            Laundry laundry = findMachine(type, number);
+            if (laundry == null) {
+                sendJson(exchange, 404,
+                        "{\"message\":\"This machine is already available.\"}");
+                return;
+            }
+            if (!requester.name.equalsIgnoreCase(laundry.getOwnerName())) {
+                sendJson(exchange, 403,
+                        "{\"message\":\"You can only collect your own laundry.\"}");
+                return;
+            }
+
+            removedMachine = laundry;
+            for (int i = 0; i < machineCount; i++) {
+                if (machines[i] == laundry) {
+                    machineIndex = i;
+                    break;
+                }
+            }
+            for (int i = machineIndex; i < machineCount - 1; i++) {
+                machines[i] = machines[i + 1];
+            }
+            machines[--machineCount] = null;
+            changed = true;
+            saveData();
+            sendJson(exchange, 200,
+                    "{\"message\":\"Laundry collected. Machine is now available!\"}");
+        } catch (InvalidMachineException e) {
+            sendJson(exchange, 400, jsonMessage(e.getMessage()));
+        } catch (DataStorageException e) {
+            if (changed) {
+                for (int i = machineCount; i > machineIndex; i--) {
+                    machines[i] = machines[i - 1];
+                }
+                machines[machineIndex] = removedMachine;
+                machineCount++;
+                restoreFilesAfterFailure(e);
+            }
+            e.printStackTrace();
+            sendJson(exchange, 500, jsonMessage(e.getMessage()));
+        }
+    }
+
+    private static void getNotifications(HttpExchange exchange) throws IOException {
+        Student requester = getRequestStudent(exchange);
+        if (requester == null) {
+            sendJson(exchange, 401, "{\"message\":\"Register your laundry first.\"}");
+            return;
+        }
+
+        StringBuilder result = new StringBuilder("[");
+        boolean first = true;
+        for (int i = 0; i < notificationCount; i++) {
+            LaundryNotification notification = notifications[i];
+            if (!notification.ownerName.equalsIgnoreCase(requester.name)) {
+                continue;
+            }
+            if (!first) {
+                result.append(",");
+            }
+            first = false;
+            String message = notification.senderName + " pinged you about "
+                    + notification.machineType + " " + notification.machineNumber + ".";
+            result.append("{\"id\":\"").append(notification.id)
+                    .append("\",\"title\":\"LaundryPing\",\"message\":\"")
+                    .append(jsonEscape(message))
+                    .append("\",\"machineType\":\"").append(notification.machineType)
+                    .append("\",\"machineNumber\":").append(notification.machineNumber)
+                    .append(",\"read\":").append(notification.read)
+                    .append(",\"createdAt\":").append(notification.createdAt)
+                    .append("}");
+        }
+        sendJson(exchange, 200, result.append("]").toString());
+    }
+
+    private static void registerToken(HttpExchange exchange) throws IOException {
+        sendJson(exchange, 501,
+                "{\"message\":\"Push notification tokens are not supported by file storage.\"}");
+    }
+
+    private static int parseNumber(String value) throws InvalidMachineException {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new InvalidMachineException("Enter a valid machine number.");
+        }
+    }
+
+    private static String jsonMessage(String message) {
+        return "{\"message\":\"" + jsonEscape(message) + "\"}";
+    }
+
+    private static String jsonEscape(String value) {
+        return value.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", " ")
+                .replace("\r", " ");
+    }
+
+    private static void sendJson(HttpExchange exchange, int status, String body)
+            throws IOException {
+        byte[] response = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.sendResponseHeaders(status, response.length);
+        exchange.getResponseBody().write(response);
+        exchange.close();
+    }
+
+    private static void staticFiles(HttpExchange exchange) throws IOException {
+        String requestPath = exchange.getRequestURI().getPath();
+        if (requestPath.equals("/")) {
+            requestPath = "/index.html";
+        }
+        Path root = Paths.get("public").toAbsolutePath().normalize();
+        Path file = root.resolve(requestPath.substring(1)).normalize();
+        if (!file.startsWith(root) || !Files.exists(file) || Files.isDirectory(file)) {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+            return;
+        }
+        String contentType = requestPath.endsWith(".css")
+                ? "text/css; charset=utf-8"
+                : requestPath.endsWith(".js")
+                ? "application/javascript; charset=utf-8"
+                : "text/html; charset=utf-8";
+        byte[] body = Files.readAllBytes(file);
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.sendResponseHeaders(200, body.length);
+        exchange.getResponseBody().write(body);
+        exchange.close();
+    }
 }
