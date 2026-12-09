@@ -25,7 +25,15 @@ function createNotificationsArea() {
   list.id = 'notifications';
   list.style.marginBottom = '0';
 
-  section.append(heading, list);
+  const pushButton = document.createElement('button');
+pushButton.id = 'enable-push';
+pushButton.type = 'button';
+pushButton.textContent = 'Enable Browser Notifications';
+pushButton.style.marginBottom = '12px';
+
+pushButton.addEventListener('click', enablePushNotifications);
+
+section.append(heading, pushButton, list);
   messageEl.insertAdjacentElement('beforebegin', section);
   return list;
 }
@@ -273,6 +281,77 @@ function startPolling() {
 
   refresh();
   refreshTimerId = setInterval(refresh, REFRESH_INTERVAL_MS);
+}
+
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding)
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
+
+  const rawData = atob(base64);
+  const output = new Uint8Array(rawData.length);
+
+  for (let i = 0; i < rawData.length; i++) {
+    output[i] = rawData.charCodeAt(i);
+  }
+
+  return output;
+}
+
+async function enablePushNotifications() {
+  try {
+    if (!('serviceWorker' in navigator) ||
+        !('PushManager' in window)) {
+      throw new Error('Your browser does not support push notifications.');
+    }
+
+    if (!window.isSecureContext) {
+      throw new Error('Push notifications require HTTPS or localhost.');
+    }
+
+    const permission = await Notification.requestPermission();
+
+    if (permission !== 'granted') {
+      throw new Error('Notification permission was not granted.');
+    }
+
+    const registration =
+      await navigator.serviceWorker.register('/sw.js');
+
+    const keyResult = await requestJson(
+      '/api/push/public-key',
+      { method: 'GET' }
+    );
+
+    let subscription =
+      await registration.pushManager.getSubscription();
+
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey:
+          urlBase64ToUint8Array(keyResult.publicKey)
+      });
+    }
+
+    await requestJson('/api/register-token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(subscription)
+    });
+
+    showMessage('Browser notifications enabled successfully!', true);
+
+  } catch (error) {
+    showMessage(
+      `Could not enable browser notifications: ${error.message}`,
+      false
+    );
+  }
 }
 
 // =====================================
