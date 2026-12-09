@@ -15,6 +15,11 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 
 public class Main {
     private static final int MAX_MACHINES = 8;
@@ -47,6 +52,7 @@ public class Main {
         server.createContext("/api/ping", Main::ping);
         server.createContext("/api/collect", Main::collect);
         server.createContext("/api/notifications", Main::getNotifications);
+        server.createContext("/api/ai/ask", Main::askAI);
         server.createContext("/", Main::staticFiles);
         server.start();
 
@@ -801,6 +807,260 @@ private static void ping(HttpExchange exchange) throws IOException {
     private static void registerToken(HttpExchange exchange) throws IOException {
         sendJson(exchange, 501,
                 "{\"message\":\"Push notification tokens are not supported by file storage.\"}");
+    }
+    
+    // ==========================================
+    // LAUNDERYPING AI ASSISTANT - GEMINI API
+    // ==========================================
+
+    private static void askAI(HttpExchange exchange) throws IOException {
+
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendJson(exchange, 405,
+                    "{\"message\":\"Only POST requests are allowed.\"}");
+            return;
+        }
+
+        String apiKey = System.getenv("GEMINI_API_KEY");
+
+        if (apiKey == null || apiKey.trim().isEmpty()) {
+            sendJson(exchange, 500,
+                    "{\"message\":\"AI API key is not configured.\"}");
+            return;
+        }
+
+        try {
+            String requestBody = new String(
+                    exchange.getRequestBody().readAllBytes(),
+                    StandardCharsets.UTF_8);
+
+            if (requestBody.length() > 2000) {
+                sendJson(exchange, 400,
+                        "{\"message\":\"Question is too long.\"}");
+                return;
+            }
+
+            String question = extractJsonField(requestBody, "question");
+
+            if (question == null || question.trim().isEmpty()) {
+                sendJson(exchange, 400,
+                        "{\"message\":\"Please select a question.\"}");
+                return;
+            }
+
+            // Only allow questions provided in the FAQ.
+            String[] allowedQuestions = {
+                "How do I register my laundry?",
+                "What happens if I close my browser?",
+                "How do I ping another student?",
+                "How will I know if someone pings me?",
+                "How do I collect my laundry?",
+                "Why can't I collect someone else's laundry?",
+                "What should I do if my machine is already occupied?"
+            };
+
+            boolean allowed = false;
+
+            for (int i = 0; i < allowedQuestions.length; i++) {
+                if (allowedQuestions[i].equals(question)) {
+                    allowed = true;
+                    break;
+                }
+            }
+
+            if (!allowed) {
+                sendJson(exchange, 400,
+                        "{\"message\":\"Please select a valid FAQ question.\"}");
+                return;
+            }
+
+            String instructions =
+                    "You are LaundryPing AI, an assistant for a residential "
+                    + "college laundry management website. Answer only questions "
+                    + "about how to use LaundryPing. Be friendly, clear and concise. "
+                    + "Use simple language. Do not invent features. "
+                    + "Students register a washer or dryer using their name and "
+                    + "machine number. The machine board displays availability. "
+                    + "Students can ping another student's occupied machine by "
+                    + "entering their own name and selecting the machine. "
+                    + "The machine owner can see notifications. Only the owner "
+                    + "can collect their own laundry. Registration creates a "
+                    + "browser session. If the browser session is lost, the "
+                    + "student can restore it by registering again with the same "
+                    + "name and original occupied machine. "
+                    + "The current website stores data in text files. "
+                    + "Browser push notifications are not implemented yet. "
+                    + "If you do not know an answer, say so honestly.";
+
+            String prompt = "{"
+                    + "\"systemInstruction\":{\"parts\":[{\"text\":\""
+                    + escapeJson(instructions) + "\"}]},"
+                    + "\"contents\":[{\"parts\":[{\"text\":\""
+                    + escapeJson(question) + "\"}]}],"
+                    + "\"generationConfig\":{\"temperature\":0.3,"
+                    + "\"maxOutputTokens\":400}"
+                    + "}";
+
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(15))
+                    .build();
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(
+                            "https://generativelanguage.googleapis.com/v1beta/"
+                            + "models/gemini-3.5-flash-lite:generateContent"))
+                    .timeout(Duration.ofSeconds(45))
+                    .header("Content-Type", "application/json")
+                    .header("x-goog-api-key", apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            prompt, StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<String> response = client.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+            if (response.statusCode() != 200) {
+    System.err.println("Gemini API HTTP status: "
+            + response.statusCode());
+
+    System.err.println("Gemini API error response: "
+            + response.body());
+
+    sendJson(exchange, 502,
+            "{\"message\":\"The AI service could not answer "
+            + "right now. Please check the server terminal.\"}");
+    return;
+}
+
+            String answer = extractJsonField(response.body(), "text");
+
+            if (answer == null || answer.trim().isEmpty()) {
+                sendJson(exchange, 502,
+                        "{\"message\":\"The AI returned an empty answer.\"}");
+                return;
+            }
+
+            sendJson(exchange, 200,
+                    "{\"answer\":\"" + escapeJson(answer) + "\"}");
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sendJson(exchange, 503,
+                    "{\"message\":\"The AI request was interrupted.\"}");
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            sendJson(exchange, 500,
+                    "{\"message\":\"An error occurred while contacting the AI.\"}");
+        }
+    }
+
+    // Extracts a JSON string field without an external JSON library.
+    private static String extractJsonField(String json, String field) {
+
+        String search = "\"" + field + "\"";
+        int position = json.indexOf(search);
+
+        if (position < 0) {
+            return null;
+        }
+
+        position = json.indexOf(':', position + search.length());
+
+        if (position < 0) {
+            return null;
+        }
+
+        position++;
+
+        while (position < json.length()
+                && Character.isWhitespace(json.charAt(position))) {
+            position++;
+        }
+
+        if (position >= json.length() || json.charAt(position) != '"') {
+            return null;
+        }
+
+        StringBuilder result = new StringBuilder();
+        position++;
+
+        while (position < json.length()) {
+            char c = json.charAt(position++);
+
+            if (c == '"') {
+                return result.toString();
+            }
+
+            if (c == '\\') {
+                if (position >= json.length()) {
+                    return null;
+                }
+
+                char escaped = json.charAt(position++);
+
+                switch (escaped) {
+                    case '"': result.append('"'); break;
+                    case '\\': result.append('\\'); break;
+                    case '/': result.append('/'); break;
+                    case 'b': result.append('\b'); break;
+                    case 'f': result.append('\f'); break;
+                    case 'n': result.append('\n'); break;
+                    case 'r': result.append('\r'); break;
+                    case 't': result.append('\t'); break;
+
+                    case 'u':
+                        if (position + 4 > json.length()) {
+                            return null;
+                        }
+                        try {
+                            result.append((char) Integer.parseInt(
+                                    json.substring(position, position + 4), 16));
+                        } catch (NumberFormatException e) {
+                            return null;
+                        }
+                        position += 4;
+                        break;
+
+                    default:
+                        return null;
+                }
+            } else {
+                result.append(c);
+            }
+        }
+
+        return null;
+    }
+
+    // Escapes text before placing it inside JSON.
+    private static String escapeJson(String value) {
+
+        StringBuilder result = new StringBuilder();
+
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+
+            switch (c) {
+                case '"': result.append("\\\""); break;
+                case '\\': result.append("\\\\"); break;
+                case '\n': result.append("\\n"); break;
+                case '\r': result.append("\\r"); break;
+                case '\t': result.append("\\t"); break;
+                case '\b': result.append("\\b"); break;
+                case '\f': result.append("\\f"); break;
+
+                default:
+                    if (c < 32) {
+                        result.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        result.append(c);
+                    }
+            }
+        }
+
+        return result.toString();
     }
 
     private static int parseNumber(String value) throws InvalidMachineException {

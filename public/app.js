@@ -275,5 +275,74 @@ function startPolling() {
   refreshTimerId = setInterval(refresh, REFRESH_INTERVAL_MS);
 }
 
+// =====================================
+// LAUNDERYPING AI FAQ ASSISTANT
+// =====================================
+
+function initAIAssistant() {
+  const questionButtons = document.querySelectorAll('.ai-question');
+  const answerArea = document.getElementById('ai-answer');
+
+  if (!answerArea || questionButtons.length === 0) {
+    return;
+  }
+
+  questionButtons.forEach((button) => {
+    button.addEventListener('click', async () => {
+      const question = button.dataset.aiQuestion;
+
+      if (!question) {
+        return;
+      }
+
+      questionButtons.forEach((item) => {
+        item.disabled = true;
+      });
+
+      answerArea.replaceChildren();
+
+      const loading = document.createElement('p');
+      loading.className = 'ai-loading';
+      loading.textContent = 'LaundryPing AI is thinking...';
+      answerArea.append(loading);
+
+      try {
+        const result = await requestJson('/api/ai/ask', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ question })
+        });
+
+        answerArea.replaceChildren();
+
+        const heading = document.createElement('h4');
+        heading.textContent = 'LaundryPing AI says:';
+
+        const answer = document.createElement('p');
+        answer.textContent = result.answer || 'No answer was returned.';
+
+        answerArea.append(heading, answer);
+
+      } catch (error) {
+        answerArea.replaceChildren();
+
+        const errorText = document.createElement('p');
+        errorText.textContent =
+          `Sorry, the AI assistant is unavailable: ${error.message}`;
+
+        answerArea.append(errorText);
+
+      } finally {
+        questionButtons.forEach((item) => {
+          item.disabled = false;
+        });
+      }
+    });
+  });
+}
+
+initAIAssistant();
 initForms();
 startPolling();
