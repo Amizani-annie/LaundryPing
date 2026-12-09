@@ -1,54 +1,77 @@
 const messageEl = document.getElementById('message');
 const REFRESH_INTERVAL_MS = 5000;
+const pendingForms = new Set();
 
-let isRefreshing = false;
+let isRefreshingMachines = false;
+let isRefreshingNotifications = false;
 let refreshTimerId = null;
 
-/**
- * Displays a status or error message in the shared #message area.
- */
 function showMessage(text, isSuccess) {
   messageEl.textContent = text;
   messageEl.style.color = isSuccess ? '#527b65' : '#b65b47';
 }
 
-/**
- * Validates form inputs before sending a request to the backend.
- * Returns an error string if invalid, or null if valid.
- */
+function createNotificationsArea() {
+  const section = document.createElement('section');
+  section.id = 'notifications-area';
+  section.className = 'panel';
+  section.style.marginTop = '20px';
+  section.setAttribute('aria-live', 'polite');
+
+  const heading = document.createElement('h3');
+  heading.textContent = 'Notifications';
+
+  const list = document.createElement('ul');
+  list.id = 'notifications';
+  list.style.marginBottom = '0';
+
+  section.append(heading, list);
+  messageEl.insertAdjacentElement('beforebegin', section);
+  return list;
+}
+
+const notificationsList = createNotificationsArea();
+
+function showNotificationsMessage(text, isError) {
+  notificationsList.replaceChildren();
+
+  const item = document.createElement('li');
+  item.textContent = text;
+  if (isError) {
+    item.style.color = '#b65b47';
+  }
+  notificationsList.append(item);
+}
+
 function validateForm(formId, form) {
   if (formId === 'register') {
-    const nameInput = form.elements.namedItem('name');
-    const typeInput = form.elements.namedItem('type');
-    const numberInput = form.elements.namedItem('number');
-
-    const name = nameInput ? nameInput.value.trim() : '';
-    const type = typeInput ? typeInput.value.trim() : '';
-    const num = numberInput ? Number(numberInput.value) : 0;
-
+    const name = form.elements.namedItem('name').value.trim();
     if (!name) {
       return 'Please enter your name before registering a machine.';
     }
-    if (type !== 'Washer' && type !== 'Dryer') {
-      return 'Please choose Washer or Dryer.';
+    if (name.length > 40) {
+      return 'Your name must be 40 characters or fewer.';
     }
-    if (!Number.isInteger(num) || num < 1 || num > 4) {
-      return 'Please choose a valid machine number (1 to 4).';
-    }
+  }
+
+  const type = form.elements.namedItem('type').value;
+  const number = Number(form.elements.namedItem('number').value);
+  if (type !== 'Washer' && type !== 'Dryer') {
+    return 'Please choose Washer or Dryer.';
+  }
+  if (!Number.isInteger(number) || number < 1 || number > 4) {
+    return 'Please choose a valid machine number (1 to 4).';
   }
 
   return null;
 }
 
-/**
- * Renders a single machine card using existing CSS classes.
- */
-function createMachineCard(machine, type) {
+function createMachineCard(machine) {
   const card = document.createElement('div');
   card.className = 'machine';
 
   const title = document.createElement('strong');
-  title.textContent = `${type} ${machine.number}`;
+  title.textContent = `${machine.type} ${machine.number}`;
 
   const status = document.createElement('span');
   status.className = `status ${machine.occupied ? 'occupied' : 'available'}`;
@@ -62,106 +85,147 @@ function createMachineCard(machine, type) {
   return card;
 }
 
-/**
- * Fetches the latest machine list and updates the boards and summary counts.
- * Skips overlapping calls if a refresh is already in progress.
- */
-async function refresh() {
-  if (isRefreshing) {
-    return;
+async function requestJson(path, options) {
+  const response = await fetch(path, {
+    ...options,
+    credentials: 'same-origin'
+  });
+
+  let result;
+  try {
+    result = await response.json();
+  } catch (error) {
+    throw new Error('The server returned an invalid response.');
   }
 
-  isRefreshing = true;
+  if (!response.ok) {
+    throw new Error(result && result.message
+      ? result.message
+      : `Request failed with status ${response.status}.`);
+  }
+
+  return result;
+}
+
+async function refreshMachines() {
+  if (isRefreshingMachines) {
+    return;
+  }
+  isRefreshingMachines = true;
 
   try {
-    const response = await fetch('/api/machines');
-    if (!response.ok) {
-      throw new Error(`Server returned status ${response.status}`);
+    const machines = await requestJson('/api/machines', { method: 'GET' });
+    if (!Array.isArray(machines)) {
+      throw new Error('The server returned an invalid machine list.');
     }
 
-    const data = await response.json();
     let usedCount = 0;
-
     for (const type of ['Washer', 'Dryer']) {
       const target = document.getElementById(type === 'Washer' ? 'washers' : 'dryers');
       if (!target) {
         continue;
       }
 
-      target.innerHTML = '';
-      const matchingMachines = data.filter((item) => item.type === type);
-
-      for (const machine of matchingMachines) {
+      target.replaceChildren();
+      for (const machine of machines.filter((item) => item.type === type)) {
         if (machine.occupied) {
           usedCount += 1;
         }
-        target.append(createMachineCard(machine, type));
+        target.append(createMachineCard(machine));
       }
     }
 
-    document.getElementById('total').textContent = String(data.length);
+    document.getElementById('total').textContent = String(machines.length);
     document.getElementById('occupied').textContent = String(usedCount);
-    document.getElementById('available').textContent = String(data.length - usedCount);
+    document.getElementById('available').textContent = String(machines.length - usedCount);
   } catch (error) {
-    showMessage('Cannot connect. Check that the Java server is running.', false);
+    showMessage(`Could not load machines: ${error.message}`, false);
   } finally {
-    isRefreshing = false;
+    isRefreshingMachines = false;
   }
 }
 
-/**
- * Submits a form to the given backend route, shows feedback, and refreshes state.
- */
+async function refreshNotifications() {
+  if (isRefreshingNotifications) {
+    return;
+  }
+  isRefreshingNotifications = true;
+
+  try {
+    const notifications = await requestJson('/api/notifications', { method: 'GET' });
+    if (!Array.isArray(notifications)) {
+      throw new Error('The server returned an invalid notification list.');
+    }
+
+    notificationsList.replaceChildren();
+    if (notifications.length === 0) {
+      showNotificationsMessage('No notifications yet.', false);
+      return;
+    }
+
+    for (const notification of notifications) {
+      const item = document.createElement('li');
+      item.textContent = notification.message || notification.title || 'New notification';
+      notificationsList.append(item);
+    }
+  } catch (error) {
+    if (error.message === 'Register your laundry first.') {
+      showNotificationsMessage('Register your laundry to receive notifications.', false);
+    } else {
+      showNotificationsMessage(`Could not load notifications: ${error.message}`, true);
+    }
+  } finally {
+    isRefreshingNotifications = false;
+  }
+}
+
+async function refresh() {
+  await Promise.all([refreshMachines(), refreshNotifications()]);
+}
+
+function createFormPayload(formId, form) {
+  const payload = new URLSearchParams();
+  if (formId === 'register') {
+    payload.append('name', form.elements.namedItem('name').value.trim());
+  }
+  payload.append('type', form.elements.namedItem('type').value);
+  payload.append('number', form.elements.namedItem('number').value);
+  return payload;
+}
+
 async function handleFormSubmit(formId, form, path) {
+  if (pendingForms.has(form)) {
+    return;
+  }
+
   const validationError = validateForm(formId, form);
   if (validationError) {
     showMessage(validationError, false);
     return;
   }
 
+  pendingForms.add(form);
   const submitButton = form.querySelector('button[type="submit"], button');
   const originalButtonText = submitButton ? submitButton.textContent : '';
-
   if (submitButton) {
     submitButton.disabled = true;
     submitButton.textContent = 'Please wait...';
   }
 
   try {
-    const payload = new URLSearchParams();
-    for (const [key, value] of new FormData(form).entries()) {
-      payload.append(key, typeof value === 'string' ? value.trim() : String(value));
-    }
-
-    const response = await fetch(path, {
+    const result = await requestJson(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: payload
+      body: createFormPayload(formId, form)
     });
 
-    let result = null;
-    try {
-      result = await response.json();
-    } catch (parseError) {
-      result = null;
-    }
-
-    const fallbackMessage = response.ok
-      ? 'Action completed.'
-      : 'Request failed. Please try again.';
-    const text = result && result.message ? result.message : fallbackMessage;
-
-    showMessage(text, response.ok);
-
-    if (response.ok) {
-      form.reset();
-    }
-
-    // Refresh machine availability after any action
+    showMessage(result.message || 'Action completed.', true);
+    form.reset();
     await refresh();
   } catch (error) {
-    showMessage('Cannot connect. Check that the Java server is running.', false);
+    showMessage(error.message || 'Request failed. Please try again.', false);
   } finally {
+    pendingForms.delete(form);
     if (submitButton) {
       submitButton.disabled = false;
       submitButton.textContent = originalButtonText;
@@ -169,9 +233,6 @@ async function handleFormSubmit(formId, form, path) {
   }
 }
 
-/**
- * Attaches submit listeners to registration, ping, and collection forms.
- */
 function initForms() {
   const formRoutes = [
     ['register', '/api/register'],
@@ -192,18 +253,13 @@ function initForms() {
   }
 }
 
-/**
- * Starts initial load and non-overlapping periodic polling.
- */
 function startPolling() {
   if (refreshTimerId !== null) {
     clearInterval(refreshTimerId);
   }
 
   refresh();
-  refreshTimerId = setInterval(() => {
-    refresh();
-  }, REFRESH_INTERVAL_MS);
+  refreshTimerId = setInterval(refresh, REFRESH_INTERVAL_MS);
 }
 
 initForms();
